@@ -1,0 +1,10 @@
+# Local-only Streamlit settings for the auditor UI (PLAN.md 8.4). Run: streamlit run app.py
+[server]
+address = "localhost"          # never listen on the LAN
+headless = true
+enableXsrfProtection = true
+enableCORS = true
+
+[browser]
+gatherUsageStats = false
+serverAddress = "localhost"
