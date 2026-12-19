@@ -33,7 +33,7 @@ and Dev B owns `auditor/catalog.py`. Ask the owner before changing them.
 | **T+45 to 60** | Write `access_control.py` | `headers.py` | Report prompt; report view in the UI | Send the Nosana model name to Dev C; write the pitch |
 | **T+60: Checkpoint 1** | | | | |
 | | **Must have:** one real check end to end (URL → Daytona → Qwen → report in the UI). This is the minimum we can submit. | | | |
-| **T+60 to 100** | Fixed mode (`FIXED=1`); help test the checks | `cookies.py`; harden the runner | Add the Nosana reviewer; UI polish; Markdown download | Draft the demo script against the real app |
+| **T+60 to 100** | Fixed mode (`FIXED=1`); help test the checks | `cookies.py`; harden the runner | **Agent loop (8.5)**, only if checkpoint 1 passed; add the Nosana reviewer; UI polish; Markdown download | Draft the demo script against the real app |
 | **T+100: Checkpoint 2, feature freeze** | | | | |
 | | **Must have:** all three checks, the IDOR confirmed, a full demo run. After this point, **bug fixes only**. | | | |
 | **T+100 to 130** | Before/after demo | Fix bugs | Fix bugs | **Record a backup video of a full demo run** |
@@ -213,6 +213,9 @@ The AI may only choose from these names. The pipeline throws away anything else.
 ```python
 def run_checks(check_names: list[str], config: dict, log) -> list[dict]:
     """Create ONE sandbox, run each check in turn, delete the sandbox. Returns the parsed results."""
+
+def run_check(sandbox, check_name: str, config: dict) -> dict:
+    """Run ONE check in an existing sandbox. run_checks uses this, and so does Dev C's agent loop (8.5)."""
 ```
 
 - Insert the config as the first line of each script:
@@ -348,6 +351,9 @@ def run_audit(url: str, log) -> dict:
     # 4. run_checks        5. agent.report           6. reviewer.review (skipped if not configured)
 ```
 
+When the agent loop (8.5) is ready, steps 3 and 4 become a single call to `agent.run_loop(...)`.
+Keep the old `plan` + `run_checks` path as the fallback.
+
 `log(stage, message, data=None)` is a callback the UI uses to show progress. Use **one sandbox**
 for recon and all the checks, so it's created only once. Dev B's runner can take an optional
 existing sandbox.
@@ -371,6 +377,94 @@ Never block the report on it.
 
 Run it with `streamlit run app.py` from the repo root.
 
+### 8.5 Optional upgrade: tool-calling agent loop (T+60 to 100)
+
+**Start this only once checkpoint 1 has passed.** It replaces the single planning call with a
+real agent: Qwen runs one check, reads the result, and decides what to do next, until it decides
+it's finished. It needs about 40 more lines and no new libraries. The check scripts, runner,
+report format and reviewer all stay the same.
+
+**Why:** the pitch says the agent "selects, sequences, and interprets" the checks. A loop where the
+AI reacts to each result makes that true, and the UI can show its reasoning step by step.
+
+**Tools.** Use one `run_check` tool whose `check` argument is limited to the catalog names, plus a
+`finish` tool:
+
+```python
+TOOLS = [
+    {"type": "function", "function": {
+        "name": "run_check",
+        "description": "Run one predefined security check in the isolated Daytona sandbox and return its results.",
+        "parameters": {"type": "object", "properties": {
+            "check": {"type": "string", "enum": list(CHECKS)},
+            "reason": {"type": "string", "description": "One sentence: why this check, given what you know so far."},
+        }, "required": ["check", "reason"]},
+    }},
+    {"type": "function", "function": {
+        "name": "finish",
+        "description": "Call when you have run every check that is relevant to this site.",
+        "parameters": {"type": "object", "properties": {
+            "reason": {"type": "string"},
+        }, "required": ["reason"]},
+    }},
+]
+```
+
+**The loop** (in `agent.py`):
+
+```python
+def run_loop(target, recon, sandbox, log, max_steps=6) -> dict:
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": f"Target: {target}\nRecon: {json.dumps(recon)}"},
+    ]
+    results, trace = {}, []
+    for step in range(max_steps):
+        reply = qwen.chat.completions.create(model=QWEN_MODEL, messages=messages, tools=TOOLS)
+        msg = reply.choices[0].message
+        messages.append(msg.model_dump(exclude_none=True))
+        if not msg.tool_calls:                      # replied with text instead of a tool call
+            break
+        for call in msg.tool_calls:                 # a reply can contain several calls
+            args = json.loads(call.function.arguments or "{}")
+            if call.function.name == "finish":
+                log("agent", f"Finished: {args.get('reason', '')}")
+                return {"results": results, "trace": trace}
+            name = args.get("check")
+            if name not in CHECKS:
+                output = {"error": f"unknown check, choose from {list(CHECKS)}"}
+            elif name in results:
+                output = {"note": "already run", "result": results[name]}
+            else:
+                log("agent", f"Step {step + 1}: {name}: {args.get('reason', '')}")
+                output = run_check(sandbox, name, config)   # Dev B's runner; config holds the passwords
+                results[name] = output
+                trace.append({"step": step + 1, "check": name, "reason": args.get("reason", "")})
+            messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(output)[:4000]})
+    return {"results": results, "trace": trace}
+```
+
+**System prompt, in outline:** "You are a security engineer auditing a website its owner has
+authorized you to test. You can only run the predefined checks offered as tools. Run each relevant
+check once, look at each result before choosing the next, and give a one-sentence reason every time.
+Call `finish` when no remaining check is relevant."
+
+**Safety rails (keep all of them):**
+- **Only catalog checks.** The `enum` restricts the names, and the code checks them again.
+- **At most 6 steps.** The loop stops even if Qwen never calls `finish`.
+- **The config never goes into a message.** The code adds it when running the check, so passwords
+  never reach Qwen. Only results go back to the model, and those contain no secrets (section 7).
+- **Results are trimmed to 4,000 characters** so a large response can't flood the prompt.
+- **Fallback:** if the loop raises an error or runs no checks, run all checks through the old
+  `run_checks` path. The demo must not depend on the model behaving perfectly.
+
+**In the UI,** show the trace as the "agent's reasoning" timeline, one line per step, in place of
+the planning list. Add `"trace"` to the report JSON.
+
+**Test it at least 3 times before T+100.** If the agent ever skips `access_control` against our
+site, improve the recon data or the system prompt. Don't hard-code the check into the loop: the
+honest pitch is that the agent chooses it.
+
 ---
 
 ## 9. Person 4: Nosana, then the pitch
@@ -390,7 +484,8 @@ Run it with `streamlit run app.py` from the repo root.
 
 1. Show the document site and log in as Alice. It looks fine.
 2. Open the auditor, paste the URL, tick the authorization box and click **Run audit**.
-3. Point out the **AI plan**: which checks the agent chose and why.
+3. Point out the **AI plan**: which checks the agent chose and why. With the agent loop (8.5),
+   walk through its reasoning step by step as each result comes back.
 4. Point out **Daytona**: an isolated sandbox is created, the checks run inside it, and it's
    deleted afterwards.
 5. The report: the header and cookie problems, then the headline, **Alice can read Bob's private
