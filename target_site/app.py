@@ -19,7 +19,9 @@ app.secret_key = "demo-only-secret-not-for-production"
 if FIXED:
     app.config.update(
         SESSION_COOKIE_HTTPONLY=True,
-        SESSION_COOKIE_SECURE=True,
+        # Secure cookies only travel over HTTPS. Inside the Daytona sandbox (plan B) the site
+        # runs on plain http://localhost, so sandbox_host.py sets SECURE_COOKIES=0 there.
+        SESSION_COOKIE_SECURE=os.environ.get("SECURE_COOKIES", "1") == "1",
         SESSION_COOKIE_SAMESITE="Lax",
     )
 else:
@@ -66,8 +68,8 @@ def do_login(username, password):
 
 def add_remember_cookie(resp, username):
     if FIXED:
-        resp.set_cookie("remember_user", username,
-                        httponly=True, secure=True, samesite="Lax")
+        resp.set_cookie("remember_user", username, httponly=True,
+                        secure=app.config["SESSION_COOKIE_SECURE"], samesite="Lax")
     else:
         resp.set_cookie("remember_user", username)   # planted: no flags at all
     return resp
