@@ -9,6 +9,7 @@ All users, passwords and documents are fake demo data.
 import os
 from flask import (Flask, request, session, redirect, url_for,
                    jsonify, abort, render_template_string)
+from werkzeug.serving import WSGIRequestHandler
 
 FIXED = os.environ.get("FIXED") == "1"
 
@@ -86,6 +87,17 @@ def security_headers(resp):
         resp.headers["Referrer-Policy"] = "no-referrer"
     # vulnerable mode: no security headers at all (planted)
     return resp
+
+
+class GenericServerHeader(WSGIRequestHandler):
+    """Fixed mode: send "Server: DocVault" instead of "Werkzeug/x.y Python/x.y".
+
+    The dev server writes the Server header itself, before the app's headers, so it can't be
+    changed in after_request (that would add a second Server header). In real production, run a
+    WSGI server such as gunicorn behind a reverse proxy that strips or generalises the header.
+    """
+    def version_string(self):
+        return "DocVault"
 
 
 # ---------------------------------------------------------------- HTML pages
@@ -179,4 +191,6 @@ def api_document(doc_id):
 if __name__ == "__main__":
     print(f"DocVault running in {'FIXED' if FIXED else 'VULNERABLE'} mode on http://localhost:5050")
     # Never use debug=True while the tunnel is open (remote code execution risk).
-    app.run(host="127.0.0.1", port=5050, debug=False)
+    # Vulnerable mode keeps Werkzeug's default handler, so the version leak stays (planted).
+    handler = GenericServerHeader if FIXED else WSGIRequestHandler
+    app.run(host="127.0.0.1", port=5050, debug=False, request_handler=handler)
