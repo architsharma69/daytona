@@ -1,11 +1,17 @@
 # Build plan: AI Website Security Auditor (150 min)
 
-**Goal:** a narrow, reliable demo. A user enters the URL of our deliberately vulnerable site, an AI
-picks which checks to run, Daytona runs them in an isolated sandbox, and the user gets an
-evidence-backed report. The headline finding is Alice reading Bob's private document.
+**Goal:** a narrow, reliable demo. The auditor deploys a copy of our deliberately vulnerable site
+into an isolated Daytona sandbox, an AI picks which checks to run against it, the checks run in that
+same sandbox, and the user gets an evidence-backed report. The headline finding is Alice reading
+Bob's private document.
 
-**Sponsors:** Daytona runs every check. Qwen plans the audit and writes the report. Nosana is an
-independent reviewer of the findings. Alook is not part of the product.
+**Sponsors:** Daytona hosts the copy of the site and runs every check. Qwen plans the audit and
+writes the report. Nosana is an independent reviewer of the findings. Alook is not part of the
+product.
+
+> **We are on plan B (decided).** The site is not hosted publicly and there is no tunnel. Every
+> audit creates a sandbox, deploys `target_site/app.py` into it, and the checks test
+> `http://localhost:5050` **inside that sandbox**. Sections 5.4, 6.1 and 6.3 describe how.
 
 ---
 
@@ -13,8 +19,8 @@ independent reviewer of the findings. Alook is not part of the product.
 
 | Person | Owns | Folders and files |
 |---|---|---|
-| **Dev A: Target** | The vulnerable Flask site, getting it online, the access-control check, the fixed mode | `target_site/`, `auditor/checks/access_control.py` |
-| **Dev B: Sandbox and checks** | The Daytona runner, the check catalog, the recon, header and cookie checks | `auditor/sandbox_runner.py`, `auditor/catalog.py`, `auditor/checks/` (except access control) |
+| **Dev A: Target** | The vulnerable Flask site, the access-control check, the fixed mode, the cookie fix for fixed mode (5.5) | `target_site/`, `auditor/checks/access_control.py` |
+| **Dev B: Sandbox and checks** | Deploying the site into the sandbox, the Daytona runner, the check catalog, the recon, header and cookie checks | `auditor/sandbox_runner.py`, `auditor/catalog.py`, `auditor/checks/` (except access control) |
 | **Dev C: Agent and UI** | Qwen planning and reporting, the pipeline, the Streamlit app, adding Nosana | `auditor/agent.py`, `auditor/pipeline.py`, `auditor/reviewer.py`, `app.py` |
 | **Person 4: Nosana and pitch** | A working Nosana model, then the demo script and pitch | `.env` values, `PITCH.md` |
 
@@ -28,20 +34,20 @@ and Dev B owns `auditor/catalog.py`. Ask the owner before changing them.
 
 | Time | Dev A | Dev B | Dev C | Person 4 |
 |---|---|---|---|---|
-| **T+0 to 15** | Set up; start the Flask site skeleton | **Daytona network test** (see 6.1) | Set up; Qwen hello world; app skeleton | Nosana: find a working model |
-| **T+15 to 45** | Finish the site; put it online (5.4); send the URL to the team | Runner and recon | Pipeline with fixture data; plan prompt | Nosana working with `03_nosana_chat.py` |
-| **T+45 to 60** | Write `access_control.py` | `headers.py` | Report prompt; report view in the UI | Send the Nosana model name to Dev C; write the pitch |
+| **T+0 to 15** | Set up; start the Flask site skeleton | **Deploy the site into a test sandbox** (see 6.1) | Set up; Qwen hello world; app skeleton | Nosana: find a working model |
+| **T+15 to 45** | Finish the site (5.1–5.4) | Runner that deploys the site; recon | Pipeline with fixture data; plan prompt | Nosana working with `03_nosana_chat.py` |
+| **T+45 to 60** | Write `access_control.py`; cookie fix for fixed mode (5.5) | `headers.py` | Report prompt; report view in the UI | Send the Nosana model name to Dev C; write the pitch |
 | **T+60: Checkpoint 1** | | | | |
-| | **Must have:** one real check end to end (URL → Daytona → Qwen → report in the UI). This is the minimum we can submit. | | | |
+| | **Must have:** one real check end to end (Run audit → site deployed in a Daytona sandbox → check → Qwen → report in the UI). This is the minimum we can submit. | | | |
 | **T+60 to 100** | Fixed mode (`FIXED=1`); help test the checks | `cookies.py`; harden the runner | **Agent loop (8.5)**, only if checkpoint 1 passed; add the Nosana reviewer; UI polish; Markdown download | Draft the demo script against the real app |
 | **T+100: Checkpoint 2, feature freeze** | | | | |
 | | **Must have:** all three checks, the IDOR confirmed, a full demo run. After this point, **bug fixes only**. | | | |
 | **T+100 to 130** | Before/after demo | Fix bugs | Fix bugs | **Record a backup video of a full demo run** |
 | **T+130 to 150** | Rehearse | Rehearse | Rehearse | Rehearse the pitch |
 
-**If something is late:** at T+60, if Daytona can't reach the target, switch to plan B in 6.1
-straight away, without discussing it. At T+100, if Nosana isn't working, ship without it; the
-reviewer is optional by design.
+**If something is late:** if Dev B can't get the site running inside a sandbox by T+30, Dev B tells
+the team at once, and we look at the options in 6.1. At T+100, if Nosana isn't working, ship
+without it; the reviewer is optional by design.
 
 ---
 
@@ -59,9 +65,12 @@ Dev C adds these to `requirements.txt` at T+0: `flask`, `streamlit`.
 New `.env` entries (add them to the README template too):
 
 ```env
-TARGET_URL=https://<tunnel-url-from-dev-a>
-ALLOWED_HOSTS=<same host as TARGET_URL, no https://>
+TARGET_URL=http://localhost:5050
+ALLOWED_HOSTS=localhost
 ```
+
+These mean `localhost` **inside the audit sandbox**, where the runner deploys the site, not your
+laptop.
 
 The test accounts are synthetic, so put them in code (`auditor/catalog.py`), not in `.env`.
 
@@ -76,10 +85,10 @@ auditor/
   __init__.py
   config.py              # Dev C: loads .env, builds Qwen, Nosana and Daytona clients
   catalog.py             # Dev B: list of checks, test accounts, severities
-  sandbox_runner.py      # Dev B: run a check script inside Daytona
+  sandbox_runner.py      # Dev B: deploy the site into a sandbox, run check scripts there
   agent.py               # Dev C: Qwen plan and Qwen report
   reviewer.py            # Dev C: Nosana second opinion (optional)
-  pipeline.py            # Dev C: run_audit(url, log) -> report dict
+  pipeline.py            # Dev C: run_audit(mode, log) -> report dict
   checks/
     recon.py             # Dev B
     headers.py           # Dev B
@@ -135,22 +144,24 @@ HTML.
 headers in an `@app.after_request`, and set all the cookie flags. This gives us the before/after
 demo for free.
 
-### 5.4 Getting the site online
+**Without HTTPS** (plan B serves plain `http://localhost`), the HSTS and `Secure` cookie flaws can't
+be tested. The checks skip them, so the report has two fewer findings than originally planned.
 
-**The Daytona sandbox runs in the cloud and cannot reach `localhost` on your laptop.**
+### 5.4 Where the site runs
+
+- **During an audit:** Dev B's runner uploads `target_site/app.py` into the audit sandbox, installs
+  Flask, and starts it on port 5050, with `FIXED=1` for a fixed-mode run. Keep `app.py` a **single
+  file that only needs Flask** and the standard library. If you add files or packages, tell Dev B
+  first, because the runner has to upload or install them.
+- **For the demo opening:** run it on your laptop so the audience can see the site:
 
 ```bash
-python target_site/app.py                       # port 5050; port 5000 clashes with AirPlay on macOS
-brew install cloudflared
-cloudflared tunnel --url http://localhost:5050  # prints a https://....trycloudflare.com URL
+python target_site/app.py          # port 5050; port 5000 clashes with AirPlay on macOS
+FIXED=1 python target_site/app.py  # the fixed version
 ```
 
-Send the URL to the team and put it in `.env` as `TARGET_URL`. The URL changes every time
-cloudflared restarts, so keep that terminal open. The tunnel gives us HTTPS for free, which also
-makes the HSTS and `Secure` cookie checks meaningful.
-
-> **Never run with `debug=True`** while the tunnel is open. Werkzeug's debugger would let anyone on
-> the internet run code on your laptop.
+> **Never run with `debug=True`.** Werkzeug's debugger lets anyone who can reach the site run code
+> on the machine.
 
 ### 5.5 `access_control.py` (the headline check)
 
@@ -166,30 +177,34 @@ makes the HSTS and `Secure` cookie checks meaningful.
 
 Follow the output contract in section 7.
 
+**Cookie fix for fixed mode (Dev A, needed for the before/after demo).** In `FIXED=1` mode the
+cookies are marked `Secure`. Python's cookie jar won't send `Secure` cookies over plain
+`http://localhost`, so the logins don't stick, and the fixed-mode run reports `inconclusive` instead
+of `pass`. Give the cookie jar in `new_session()` a policy that allows `Secure` cookies when the host
+is `localhost`, for example by overriding `return_ok_secure` in a subclass of
+`http.cookiejar.DefaultCookiePolicy`. **Test it:** start the site with `FIXED=1` and run
+`python auditor/checks/access_control.py http://localhost:5050`. The IDOR result should be `pass`.
+
 ---
 
 ## 6. Dev B: sandbox and checks
 
-### 6.1 First 15 minutes: Daytona network test (this decides the plan)
+### 6.1 First 15 minutes: deploy the site into a test sandbox
 
-```python
-from auditor.config import daytona_client   # or use the starter's common.py for now
-d = daytona_client()
-sb = d.v0.create()
-try:
-    code = 'import urllib.request as u; print(u.urlopen("https://example.com", timeout=10).status)'
-    print(sb.process.code_run(code).result)
-    # Repeat with TARGET_URL as soon as Dev A has the tunnel up
-finally:
-    d.v0.delete(sb)
-```
+Read the installed Daytona v0 SDK to confirm the exact calls, then prove in one test sandbox that
+you can:
 
-- **Both print 200:** plan A, with the target on Dev A's laptop behind the tunnel.
-- **The sandbox can't reach the internet, or the tunnel URL is blocked:** plan B. Upload
-  `target_site/app.py` into the same sandbox, install Flask there, start it in the background, and
-  point the checks at `http://localhost:5050` inside the sandbox. Look up the exact v0 SDK calls
-  for file upload and background commands in the Daytona docs. Tell the team at once, because it
-  changes Dev A's hosting work.
+1. Upload `target_site/app.py` into the sandbox.
+2. Install Flask there (`pip install flask`). This needs the sandbox to reach PyPI.
+3. Start the site as a **background** process, with `FIXED=1` when asked.
+4. Get a response from `http://localhost:5050` in a check running in the same sandbox.
+
+**If it isn't working by T+30,** tell the team at once. The options are:
+- If PyPI is blocked: a Daytona image or snapshot with Flask already installed.
+- If background processes don't work: start the site and run the checks in the same `code_run`
+  call.
+- Last resort: host the site publicly through a tunnel such as cloudflared, if the sandbox can reach
+  the internet.
 
 ### 6.2 `catalog.py`
 
@@ -211,35 +226,45 @@ The AI may only choose from these names. The pipeline throws away anything else.
 ### 6.3 `sandbox_runner.py`
 
 ```python
-def run_checks(check_names: list[str], config: dict, log) -> list[dict]:
-    """Create ONE sandbox, run each check in turn, delete the sandbox. Returns the parsed results."""
+@contextmanager
+def open_sandbox(mode: str, log):
+    """mode is "vulnerable" or "fixed". Create a sandbox, upload and install the site, start it
+    (FIXED=1 for "fixed"), wait up to ~20 s until http://localhost:5050 responds, yield the
+    sandbox, and always delete it afterwards."""
 
 def run_check(sandbox, check_name: str, config: dict) -> dict:
-    """Run ONE check in an existing sandbox. run_checks uses this, and so does Dev C's agent loop (8.5)."""
+    """Run ONE check in an open sandbox. run_checks uses this, and so does Dev C's agent loop (8.5)."""
+
+def run_checks(check_names: list[str], config: dict, log, mode="vulnerable", sandbox=None) -> list[dict]:
+    """Run several checks. Uses the given sandbox, or opens (and closes) its own."""
 ```
 
-- Insert the config as the first line of each script:
+- Insert the config before each script: `import json` and then
   `CONFIG = json.loads(<repr(json.dumps(config))>)`. The config holds `target`, `accounts`,
   `timeout` (10) and `max_requests` (25).
 - Find the line that starts with `AUDIT_RESULT ` in the output and parse the JSON after it. If
   there's no such line or the JSON is invalid, return a result with `status: "error"` and the last
   500 characters of output. Never crash the pipeline.
-- Use `try/finally: daytona.v0.delete(sandbox)`. Report the sandbox id through `log(...)` so the
-  UI can show it.
+- Delete the sandbox in a `finally`. Report the sandbox id and each deployment step through
+  `log(...)` so the UI can show them.
 - **Never log the config**, because it contains the test passwords.
-- **Allowlist:** refuse to run if the host of `config["target"]` isn't in `ALLOWED_HOSTS`.
+- **Allowlist:** refuse to run if the host of `config["target"]` isn't in `ALLOWED_HOSTS`
+  (`localhost`). The checks can only ever test the copy inside their own sandbox.
 
 ### 6.4 Check scripts
 
-Use the **standard library only** (`urllib.request`, `http.cookiejar`, `json`) so nothing has to
-be installed in the sandbox. Each script reads `CONFIG`, stops after `max_requests`, and prints one
-`AUDIT_RESULT` line.
+Use the **standard library only** (`urllib.request`, `http.cookiejar`, `json`) so nothing more has
+to be installed in the sandbox. Each script reads `CONFIG`, stops after `max_requests`, and prints
+one `AUDIT_RESULT` line. Follow the pattern in `access_control.py`: each script is self-contained,
+and falls back to a default config when run directly, so it can be tested on a laptop with
+`python auditor/checks/<name>.py http://localhost:5050`.
 
 - **`recon.py`:** fetch `/`, then report the status code, header names, page title, whether there's a
-  password field, and up to 20 same-site links. The AI uses this to plan.
+  password field, and up to 20 same-site links. The AI uses this to plan. **Never include page
+  text:** our login page shows the demo passwords.
 - **`headers.py`:** look for CSP, anti-clickjacking (`X-Frame-Options` or CSP `frame-ancestors`),
-  `X-Content-Type-Options: nosniff`, HSTS (HTTPS only) and `Referrer-Policy`. Also flag a
-  `Server` or `X-Powered-By` header that reveals versions (Werkzeug does this).
+  `X-Content-Type-Options: nosniff`, HSTS (HTTPS only, so skipped on plan B) and `Referrer-Policy`.
+  Also flag a `Server` or `X-Powered-By` header that reveals versions (Werkzeug does this).
 - **`cookies.py`:** `POST /api/login` as alice and read the raw `Set-Cookie` headers with
   `resp.headers.get_all("Set-Cookie")`. For each cookie, check `HttpOnly`, `Secure` (when the site
   is HTTPS) and `SameSite`. Report the cookie name and its flags, **never its value**.
@@ -252,10 +277,10 @@ The scripts set these, not the AI.
 |---|---|
 | Another user's document readable (IDOR) | High |
 | Session cookie without HttpOnly | Medium |
-| Session cookie without Secure (HTTPS site) | Medium |
+| Session cookie without Secure (HTTPS sites only; not tested on plan B) | Medium |
 | Missing CSP | Medium |
 | Missing anti-clickjacking protection | Medium |
-| Missing HSTS (HTTPS site) | Medium |
+| Missing HSTS (HTTPS sites only; not tested on plan B) | Medium |
 | Cookie without SameSite | Low |
 | Missing X-Content-Type-Options | Low |
 | Missing Referrer-Policy | Low |
@@ -346,17 +371,18 @@ Final report shape:
 ### 8.2 `pipeline.py`
 
 ```python
-def run_audit(url: str, log) -> dict:
-    # 1. allowlist check   2. recon in the sandbox   3. agent.plan
-    # 4. run_checks        5. agent.report           6. reviewer.review (skipped if not configured)
+def run_audit(mode: str, log) -> dict:      # mode: "vulnerable" or "fixed"
+    # with open_sandbox(mode, log) as sandbox:   (deploys the site into the sandbox)
+    #   1. recon   2. agent.plan   3. run_checks(..., sandbox=sandbox)
+    # 4. agent.report   5. reviewer.review (skipped if not configured)
 ```
 
 When the agent loop (8.5) is ready, steps 3 and 4 become a single call to `agent.run_loop(...)`.
 Keep the old `plan` + `run_checks` path as the fallback.
 
 `log(stage, message, data=None)` is a callback the UI uses to show progress. Use **one sandbox**
-for recon and all the checks, so it's created only once. Dev B's runner can take an optional
-existing sandbox.
+for recon and all the checks, so the site is deployed only once per audit. The sandbox is deleted
+when the `with` block ends, so finish all checks inside it; the report and review can run after.
 
 ### 8.3 `reviewer.py` (Nosana, optional)
 
@@ -367,10 +393,11 @@ Never block the report on it.
 
 ### 8.4 `app.py` (Streamlit)
 
-1. A URL field (pre-filled with `TARGET_URL`), a checkbox "I own or am authorized to test this
-   site", and a **Run audit** button.
-2. Live progress in `st.status`: recon → **AI plan with reasons** → **Daytona sandbox `<id>`
-   created** → each check as it finishes → report → review → sandbox deleted.
+1. A line saying "Target: DocVault, deployed into an isolated Daytona sandbox", a
+   **Vulnerable / Fixed** switch, and a **Run audit** button. There's no URL field: the auditor
+   deploys its own copy of the site.
+2. Live progress in `st.status`: **Daytona sandbox `<id>` created** → site deployed → recon →
+   **AI plan with reasons** → each check as it finishes → sandbox deleted → report → review.
 3. The report: a severity count row, the summary, one expandable card per finding (severity colour,
    verification badge, evidence as JSON, remediation), then the Potential risks, visibly separate.
 4. Buttons to download the report as JSON and as Markdown.
@@ -474,7 +501,9 @@ honest pitch is that the agent chooses it.
    with `python hacksprint-starter/03_nosana_chat.py "hello"` from the repo root. Send the model
    name and base URL to Dev C. If it isn't working by T+45, tell the team, and Dev C drops it.
 2. **T+45 to 100:** write `PITCH.md`, covering the problem, who it's for, how it works (name each
-   sponsor and its role), and the demo script (section 10).
+   sponsor and its role), and the demo script (section 10). Frame it as: **"we deploy your app into
+   an isolated sandbox and attack the copy, so nothing touches production."** Don't promise HSTS or
+   `Secure` cookie findings; plan B has no HTTPS.
 3. **T+100 to 130:** with Dev A, **record a screen video of one full demo run**. Live demos fail;
    the video is the backup.
 
@@ -482,8 +511,9 @@ honest pitch is that the agent chooses it.
 
 ## 10. Demo script (about 3 minutes)
 
-1. Show the document site and log in as Alice. It looks fine.
-2. Open the auditor, paste the URL, tick the authorization box and click **Run audit**.
+1. Show the document site running on Dev A's laptop and log in as Alice. It looks fine.
+2. Open the auditor, choose **Vulnerable** and click **Run audit**. Point out that Daytona deploys a
+   fresh copy of the site into an isolated sandbox.
 3. Point out the **AI plan**: which checks the agent chose and why. With the agent loop (8.5),
    walk through its reasoning step by step as each result comes back.
 4. Point out **Daytona**: an isolated sandbox is created, the checks run inside it, and it's
@@ -492,14 +522,14 @@ honest pitch is that the agent chooses it.
    document**, Confirmed, with evidence and the fix.
 6. Point out the Nosana second-opinion badge, and that AI hypotheses are kept separate from verified
    findings.
-7. If there's time: restart the site with `FIXED=1`, run again, and show the access-control check
-   now passes.
+7. If there's time: switch to **Fixed**, run again, and show the access-control check now passes.
 
 ---
 
 ## 11. Rules that apply to everyone
 
-- Only test our own site. The allowlist enforces this, so don't remove it for the demo.
+- Only test our own site. The allowlist (`localhost` inside the audit sandbox) enforces this, so
+  don't remove it for the demo.
 - No passwords, cookie values or document contents in logs, LLM prompts or reports.
 - At most 25 requests per check, a 10-second timeout per request, and nothing destructive.
 - Always delete the sandbox in `finally`. Check the Daytona dashboard at the end for leftovers.
