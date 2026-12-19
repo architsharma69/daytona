@@ -131,6 +131,8 @@ def run_check(sandbox, check_name: str, config: dict) -> dict:
 def summarize(result: dict) -> str:
     if result.get("status") != "completed":
         return f"error: {result.get('error')}"
+    if result.get("check") == "recon":
+        return "site facts collected"
     outcomes = [r.get("outcome") for r in result.get("results", [])]
     return (f"{outcomes.count('fail')} problem(s) found, {outcomes.count('pass')} passed, "
             f"{outcomes.count('inconclusive')} inconclusive")
