@@ -2,6 +2,9 @@
 
 **An AI security auditor that proves what it finds.**
 
+> **Evaluating this project?** Jump to [How to test it](#how-to-test-it). Every claim below
+> comes with a command to reproduce it and the output to expect. The first level needs no API keys.
+
 ---
 
 ## The problem
@@ -61,6 +64,7 @@ production.**
   id in the URL. This is the headline finding, and it's in the OWASP Top 10.
 - **Insecure cookies:** session cookie readable by JavaScript, and no SameSite protection.
 - **Missing security headers:** no CSP, no clickjacking protection, no nosniff, no Referrer-Policy.
+- **Version disclosure:** the `Server` header reveals the Werkzeug and Python versions.
 - **Fixed mode** (`FIXED=1`): the same app with every issue fixed, for a before/after comparison.
 
 All accounts and documents are fake demo data.
@@ -88,6 +92,149 @@ All accounts and documents are fake demo data.
 - Point it at a team's own app straight from a GitHub repo.
 - More checks: CSRF, rate limiting, injection, with the same proof-first approach.
 - Run it in CI on every pull request, so security regressions are caught before they ship.
+
+---
+
+## How to test it
+
+There are three levels. Each one needs more API keys than the one before, and each proves more.
+All commands run from the repo root. Python 3.10 or newer (we tested on 3.14, macOS).
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+### Level 1: no API keys (about 2 minutes)
+
+**a. Unit tests.** These include "hostile model" tests: a fake Qwen or Nosana tries to upgrade
+severities, invent findings, pick checks that don't exist and leak passwords, and the code must
+stop all of it.
+
+```bash
+python -m unittest discover -s tests -t .
+```
+
+Expected: `Ran 34 tests ... OK`.
+
+**b. Reproduce the headline bug by hand.** Start DocVault locally (port 5050; `127.0.0.1` only):
+
+```bash
+SECURE_COOKIES=0 python target_site/app.py
+```
+
+In a second terminal, log in as Alice and ask for document 2, which belongs to Bob:
+
+```bash
+curl -s -c jar -H 'Content-Type: application/json' \
+     -d '{"username":"alice","password":"alice-demo-pass"}' http://127.0.0.1:5050/api/login
+curl -s -b jar -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5050/api/documents/2
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5050/api/documents/2   # no login
+```
+
+| | Alice reads doc 2 | Anonymous reads doc 2 |
+|---|---|---|
+| Vulnerable (as started above) | `200`, and the JSON has `"owner": "bob"` | `401` |
+| Fixed: restart with `FIXED=1 SECURE_COOKIES=0 python target_site/app.py` | `404` | `401` |
+
+`SECURE_COOKIES=0` is needed because this local server is plain HTTP, and fixed mode otherwise
+marks the session cookie `Secure`, which curl won't send over HTTP. Accounts and passwords are
+synthetic demo data.
+
+**c. The UI with sample data.** `streamlit run app.py`, then turn on **Sample data preview** in the
+sidebar and click **Run audit**. This builds a report from `auditor/fixtures/sample_results.json`,
+with no sandbox and no AI, so you can inspect the report layout, badges and downloads.
+
+### Level 2: a Daytona key (about 1 minute per run)
+
+Put `DAYTONA_API_KEY=...` in a `.env` file in the repo root. These commands create a real Daytona
+sandbox, deploy DocVault inside it, run the checks inside the same sandbox against
+`http://localhost:5050`, and delete the sandbox at the end.
+
+```bash
+python target_site/sandbox_host.py            # headline check only
+python target_site/sandbox_host.py --fixed
+```
+
+Expected: `>>> idor_document_read: FAIL  (severity high)` with evidence
+`"request": "GET /api/documents/2", "status_code": 200, "returned_owner": "bob"` and controls
+`own_document: 200, anonymous: 401`. With `--fixed`: `PASS`, and both of Bob's documents return
+`404`. The evidence never contains document text, only `content_length`.
+
+```bash
+python -m auditor.sandbox_runner              # recon + all three checks, JSON output
+python -m auditor.sandbox_runner --fixed
+```
+
+Expected results (from our own runs):
+
+| Check | Result id | Severity | Vulnerable | Fixed |
+|---|---|---|---|---|
+| access_control | `idor_document_read` | high | fail | pass |
+| security_headers | `missing_csp` | medium | fail | pass |
+| security_headers | `missing_clickjacking_protection` | medium | fail | pass |
+| security_headers | `missing_nosniff` | low | fail | pass |
+| security_headers | `missing_referrer_policy` | low | fail | pass |
+| security_headers | `server_version_disclosure` | informational | fail | not reported |
+| cookie_security | `cookie_session_httponly` | medium | fail | pass |
+| cookie_security | `cookie_session_samesite` | low | fail | pass |
+| cookie_security | `cookie_remember_user_httponly` | low | fail | pass |
+| cookie_security | `cookie_remember_user_samesite` | informational | fail | pass |
+
+HSTS and the `Secure` cookie flag are listed under `skipped`, because the site inside the sandbox is
+plain HTTP and those checks only apply to HTTPS.
+
+### Level 3: the full product (Daytona + Qwen, Nosana optional)
+
+> **Why we have no Qwen key.** The competition didn't provide enough Qwen keys for every team, and
+> we weren't able to get one. So we haven't run Level 3 against the real Qwen. The Qwen code is
+> finished, not a stub: the planner, the report writer and the pipeline are complete in
+> `auditor/agent.py` and `auditor/pipeline.py`. The unit tests cover them with a fake Qwen client
+> (Level 1a), and everything Qwen works on is the real Daytona output from Level 2. Adding a Qwen
+> key to `.env`, as below, is the only missing step. If Qwen is unreachable, the report is still
+> built from the check results, with a fallback summary in place of Qwen's text.
+
+Add these to `.env`:
+
+```env
+DAYTONA_API_KEY=...
+QWEN_API_KEY=...
+QWEN_MODEL=qwen-plus
+QWEN_BASE_URL=https://dashscope-intl.aliyuncs.com/compatible-mode/v1
+# Optional: the second-opinion reviewer is skipped silently if these are missing
+NOSANA_API_KEY=...
+NOSANA_BASE_URL=https://inference.nosana.com/v1
+NOSANA_MODEL=<model name from your Nosana deployment>
+```
+
+Then either open the UI with `streamlit run app.py` (leave the sample preview off, pick
+**Vulnerable** or **Fixed**, click **Run audit**), or run it headless:
+
+```bash
+python -m auditor.pipeline            # progress lines, then the report as JSON
+python -m auditor.pipeline --fixed
+```
+
+What to look for:
+- A Daytona sandbox id in the progress log, and the sandbox deleted at the end.
+- Qwen's plan, which names the checks it chose and a reason for each.
+- In the vulnerable report, a **High, Confirmed** finding for broken document authorization, with
+  the evidence from the table above. In the fixed report, there is no access-control finding.
+- Any extra risks Qwen suggests appear separately, labelled **Potential (AI hypothesis, not tested)**.
+- With Nosana configured, a "Second opinion (Nosana)" badge on Confirmed findings.
+
+### Where each trust claim lives in the code
+
+| Claim | Code | Test |
+|---|---|---|
+| Findings, severity and evidence come from the checks, not the AI | `auditor/agent.py`: `build_findings` | `tests/test_agent.py`: `test_qwen_cannot_change_or_add_findings` |
+| The AI can only choose checks from the catalog, and a bad reply runs all checks | `auditor/agent.py`: `plan`; `auditor/catalog.py`: `CHECKS` | `test_only_catalog_checks_survive`, `test_bad_or_empty_reply_runs_every_check` |
+| No passwords or document contents reach Qwen, logs or the report | `auditor/agent.py`, `auditor/pipeline.py` | `test_no_secrets_reach_qwen_or_the_report`, `test_end_to_end_with_fakes_never_logs_or_reports_secrets` |
+| Site data is wrapped as untrusted, so text in it can't instruct the model | `auditor/prompts.py`: `wrap_untrusted` | `tests/test_prompts.py` |
+| Control tests before any IDOR verdict | `auditor/checks/access_control.py` | Level 2 output: `controls` |
+| Only allowlisted targets are tested | `auditor/sandbox_runner.py`: `check_allowed` | `test_refuses_targets_outside_the_allowlist` |
+| The sandbox is always deleted | `auditor/sandbox_runner.py`: `open_sandbox` (`try/finally`) | Level 2 output: `Sandbox deleted.` |
+| The report still builds if Qwen is down; Nosana is optional | `auditor/agent.py`: `_fallback_summary`; `auditor/reviewer.py` | `test_report_is_built_when_qwen_is_down`, `test_skipped_when_not_configured` |
 
 ---
 
