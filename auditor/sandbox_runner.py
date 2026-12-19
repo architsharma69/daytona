@@ -15,7 +15,6 @@ Try it from the repo root:
 import json
 import os
 from contextlib import contextmanager
-from pathlib import Path
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
@@ -34,11 +33,6 @@ if not os.environ.get("SSL_CERT_FILE"):
     except ImportError:
         pass
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-TARGET_APP = REPO_ROOT / "target_site" / "app.py"
-REMOTE_APP = "docvault.py"          # in the sandbox's home directory
-REMOTE_LOG = "docvault.log"
-PORT = 5050
 MODES = ("vulnerable", "fixed")
 RESULT_PREFIX = "AUDIT_RESULT "
 
@@ -68,39 +62,11 @@ def check_allowed(target: str) -> None:
 
 # ---------------------------------------------------------------- deploying the target
 
-_WAIT_FOR_SITE = """
-import time, urllib.request
-for attempt in range(40):
-    try:
-        body = urllib.request.urlopen("http://localhost:{port}/", timeout=2).read().decode("utf-8", "ignore")
-        print("UP", "FIXED" if "(FIXED)" in body else "VULNERABLE")
-        break
-    except Exception as e:
-        last = repr(e)[:200]
-        time.sleep(0.5)
-else:
-    print("DOWN", last)
-"""
-
-
 def _deploy(sandbox, mode: str, log) -> None:
-    r = sandbox.process.exec("python3 -c 'import flask'", timeout=30)
-    if r.exit_code != 0:
-        raise RuntimeError("Flask is not installed in the sandbox image (and the sandbox has no internet)")
+    """Dev A's start_target uploads app.py and starts it with the right settings for the sandbox."""
+    from target_site.sandbox_host import start_target
 
-    sandbox.fs.upload_file(TARGET_APP.read_bytes(), REMOTE_APP)
-    env = "FIXED=1 " if mode == "fixed" else ""
-    sandbox.process.exec(f"{env}nohup python3 {REMOTE_APP} > {REMOTE_LOG} 2>&1 &", timeout=30)
-
-    r = sandbox.process.code_run(_WAIT_FOR_SITE.format(port=PORT), timeout=40)
-    status = (r.result or "").strip()
-    if not status.startswith("UP"):
-        tail = sandbox.process.exec(f"tail -20 {REMOTE_LOG}", timeout=15).result
-        raise RuntimeError(f"Target site did not start: {status}\n{tail}")
-    running = status.split()[1].lower()
-    if running != mode:
-        raise RuntimeError(f"Target site started in {running} mode, expected {mode}")
-    log("deploy", f"DocVault running in {mode} mode inside the sandbox on port {PORT}")
+    start_target(sandbox, fixed=mode == "fixed", log=lambda message: log("deploy", message))
 
 
 @contextmanager
